@@ -14,9 +14,10 @@ from formwise_api.privacy.storage import LocalPrivacyTextStore
 class SettlementEvidenceStore:
     """Evidence store - can use DocumentRepository or mock."""
     
-    def __init__(self, document_repo: Any = None) -> None:
+    def __init__(self, document_repo: Any = None, discover_documents: bool = True) -> None:
         self.evidence_database: dict[str, list[dict[str, Any]]] = {}
         self._document_repo = document_repo
+        self._discover_documents = discover_documents
     
     def register_evidence(self, deduction_id: str, evidence_type: str, evidence_data: dict[str, Any]) -> None:
         """Register evidence for a deduction (for testing)."""
@@ -42,7 +43,7 @@ class SettlementEvidenceStore:
         evidence = self.evidence_database.get(deduction.id, [])
         
         # REAL: Query FormWise DocumentRepository for matching evidence
-        if self._document_repo and owner_uid and not evidence:
+        if self._discover_documents and self._document_repo and owner_uid and not evidence:
             # Search FormWise documents for matching deduction evidence
             # This would look for:
             # - Chargeback documents (for chargeback deductions)
@@ -175,6 +176,8 @@ class EvidenceMatcher:
         
         for evidence_item in evidence_items:
             evidence_item.setdefault("data", {}).setdefault("owner_uid", settlement.owner_uid)
+            if not self._evidence_supports_type(evidence_item, deduction.type):
+                continue
             evidence_data = self._evidence_fields(evidence_item)
             result = self._compare_evidence(deduction, evidence_data)
             score = sum(value is True for value in result.evidence_match.values())
@@ -184,13 +187,14 @@ class EvidenceMatcher:
                 best_score = score
         
         if best_result is None or best_match is None:
+            # Every candidate document is about a different kind of deduction.
             return (
                 VerificationResult(
                     deductionId=deduction.id,
                     settlementId=deduction.settlement_id,
                     status="unverifiable",
-                    reason="Evidence found but could not be matched",
-                    evidenceMatch={"evidence_found": True, "match_failed": True},
+                    reason="No supporting evidence found",
+                    evidenceMatch={"evidence_found": False},
                 ),
                 None,
             )
@@ -208,6 +212,29 @@ class EvidenceMatcher:
         )
         
         return best_result, evidence_link
+
+    _EVIDENCE_TYPE_PATTERNS: dict[str, str] = {
+        "chargeback": r"\bchargebacks?\b|\bdisputes?\b",
+        "refund": r"\brefunds?\b",
+        "fee": r"\bfees?\b|\binvoice\b",
+        "hold": r"\bholds?\b|\breserve\b",
+    }
+
+    def _evidence_supports_type(self, evidence_item: dict[str, Any], deduction_type: str) -> bool:
+        """Content-based gate: a document about refunds must not be judged against a fee.
+
+        Documents whose text mentions none of the known deduction kinds stay compatible with
+        everything (they are then compared on amount/date/reference as before).
+        """
+        text = self._evidence_store.get_ocr_text(evidence_item)
+        if not text:
+            return True
+        kinds = {
+            kind
+            for kind, pattern in self._EVIDENCE_TYPE_PATTERNS.items()
+            if re.search(pattern, text, re.IGNORECASE)
+        }
+        return not kinds or deduction_type in kinds
 
     def _evidence_fields(self, evidence_item: dict[str, Any]) -> dict[str, Any]:
         data = evidence_item.get("data", {}) if isinstance(evidence_item, dict) else {}

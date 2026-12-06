@@ -7,13 +7,18 @@ dependencies = [
     "pydantic-settings>=2.10,<3",
     "structlog>=25.4,<26",
     "firebase-admin>=7.1,<8",
-    "paddleocr>=3.0,<4",
     "pymupdf>=1.26,<2",
     "pillow>=11,<12",
     "formwise-document-core",
 ]
 
 [project.optional-dependencies]
+# Only needed to OCR scanned/image-only pages. Digital PDFs are read from their text layer.
+# NOTE: verify a paddlepaddle wheel exists for your Python version before enabling.
+ocr = [
+    "paddlepaddle>=3.0,<4",
+    "paddleocr>=3.0,<4",
+]
 dev = [
     "mypy>=1.17,<2",
     "pytest>=8.4,<9",

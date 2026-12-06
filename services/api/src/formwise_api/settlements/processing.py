@@ -62,8 +62,10 @@ class SettlementProcessingPipeline:
         self._ai_provider = ai_provider
         
         # Initialize evidence store with document repo
+        # Only documents the caller explicitly supplies count as evidence: guessing from
+        # filenames across the whole account would let any "chargeback*.pdf" approve a deduction.
         self._evidence_store = evidence_store or SettlementEvidenceStore(
-            document_repo=document_repo
+            document_repo=document_repo, discover_documents=False
         )
         
         # Initialize services
@@ -195,6 +197,11 @@ class SettlementProcessingPipeline:
         
         settlement, deductions = extraction_result
         
+        # Re-processing the same document replaces its earlier deductions instead of doubling them.
+        delete_stale = getattr(self._deduction_repo, "delete_for_settlement", None)
+        if callable(delete_stale):
+            delete_stale(settlement.id)
+
         # Save settlement
         self._settlement_repo.create(settlement)
         for deduction in deductions:

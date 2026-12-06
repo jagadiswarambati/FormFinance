@@ -57,12 +57,57 @@ class InMemoryOcrJobRepository:
         local_storage_path: str,
         ocr_result_storage_path: str,
         ocr_timeout_seconds: float = 120.0,
+        quarantine_storage_path: str = "storage/quarantine",
     ) -> None:
         self._document_repo = document_repo
+        self._quarantine_storage_path = quarantine_storage_path
         self._local_storage_path = local_storage_path
         self._ocr_result_storage_path = ocr_result_storage_path
         self._ocr_timeout_seconds = ocr_timeout_seconds
         self._jobs: dict[str, dict[str, Any]] = {}
+
+    def _release_from_quarantine(self, stored_filename: str) -> Path:
+        """Move an uploaded file out of quarantine after a structural check.
+
+        Demo/local mode has no separate scanner worker, so this is the quarantine gate: the
+        file must be a readable, unencrypted PDF (or an image). Anything else stays quarantined.
+        Returns the path OCR should read from.
+        """
+        released = Path(self._local_storage_path) / stored_filename
+        if released.is_file():
+            return released
+        quarantined = Path(self._quarantine_storage_path) / stored_filename
+        if not quarantined.is_file():
+            raise FileNotFoundError("UPLOADED_FILE_MISSING")
+        if quarantined.suffix.lower() == ".pdf":
+            import pymupdf
+
+            try:
+                with pymupdf.open(quarantined) as pdf:
+                    if pdf.needs_pass or pdf.page_count < 1:
+                        raise ValueError("PDF_ENCRYPTED_OR_EMPTY")
+            except pymupdf.FileDataError as error:
+                raise ValueError("PDF_UNREADABLE") from error
+        released.parent.mkdir(parents=True, exist_ok=True)
+        quarantined.replace(released)
+        return released
+
+    @staticmethod
+    def _error_code(error: Exception) -> str:
+        """Stable, content-free code for the UI; never include file paths or text."""
+        from formwise_worker.operations import WorkerOperationTimeout
+
+        if isinstance(error, WorkerOperationTimeout):
+            return "OCR_TIMEOUT"
+        if isinstance(error, FileNotFoundError):
+            return "UPLOADED_FILE_MISSING"
+        message = str(error)
+        for code in ("PADDLEOCR_NOT_INSTALLED", "PDF_ENCRYPTED_OR_EMPTY", "PDF_UNREADABLE"):
+            if message.startswith(code):
+                return code
+        if message.endswith("_HAS_NO_TEXT_LAYER"):
+            return "NO_TEXT_LAYER"
+        return type(error).__name__
 
     def enqueue(self, document_id: str, owner_uid: str, provider: str) -> None:
         # Imported lazily so the api service only pulls in worker OCR/operations
@@ -105,6 +150,7 @@ class InMemoryOcrJobRepository:
                 "ocr_completed_at": None,
                 "ocr_provider": provider,
                 "ocr_confidence": None,
+                "ocr_error_code": None,
                 "text_length": None,
                 "ocr_text_storage_key": None,
                 "ocr_layout_storage_key": None,
@@ -113,26 +159,31 @@ class InMemoryOcrJobRepository:
 
         try:
             ocr_provider = get_ocr_provider(provider)
-            document_path = Path(self._local_storage_path) / document.stored_filename
+            document_path = self._release_from_quarantine(document.stored_filename)
             result = run_with_timeout(
                 lambda: ocr_provider.extract(document_path),
                 self._ocr_timeout_seconds,
             )
         except Exception as error:  # mirrors FirestoreOcrWorker's genuine-failure handling (timeouts included)
             completed_at = datetime.now(UTC)
+            error_code = self._error_code(error)
             self._document_repo.update_fields(
                 document_id,
                 owner_uid,
-                {"status": "ocr_failed", "ocr_status": "failed", "ocr_completed_at": completed_at},
+                {
+                    "status": "ocr_failed",
+                    "ocr_status": "failed",
+                    "ocr_completed_at": completed_at,
+                    "ocr_error_code": error_code,
+                },
             )
-            job_record.update(
-                {"status": "failed", "error": type(error).__name__, "completedAt": completed_at}
-            )
+            job_record.update({"status": "failed", "error": error_code, "completedAt": completed_at})
             logger.warning(
                 "ocr_failed",
                 document_id=document_id,
                 provider=provider,
                 error_type=type(error).__name__,
+                error_code=error_code,
             )
             return
 

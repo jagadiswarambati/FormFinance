@@ -238,7 +238,8 @@ def test_stored_ocr_flows_through_settlement_processing(tmp_path: Path):
 
     result = pipeline.process_settlement_document("settlement-1", "fixture-user")
 
-    assert result["status"] == "approve"
+    # The fixture contains a chargeback and no evidence was supplied, so it must not auto-approve.
+    assert result["status"] in {"flag", "escalate"}
     assert result["gross_amount"] == 100000.0
     assert result["net_amount"] == 96500.0
     assert len(result["deductions"]) == 3

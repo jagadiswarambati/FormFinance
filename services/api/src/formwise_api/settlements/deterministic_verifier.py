@@ -38,7 +38,7 @@ class DeterministicVerifier:
                 clean_deductions = []
 
         # Check 1: Arithmetic validation (gross - sum(deductions) should equal net)
-        if clean_deductions:
+        if True:  # always run: an empty deduction list must still reconcile gross to net
             total_deductions = sum(d.amount for d in clean_deductions)
             expected_net = settlement.gross_amount - total_deductions
             arithmetic_match = self._amounts_equal(expected_net, settlement.net_amount)

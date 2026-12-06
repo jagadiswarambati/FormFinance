@@ -1,7 +1,7 @@
 """Settlement extraction from FormWise documents."""
 
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Optional
 from formwise_api.documents.repository import DocumentRepository
 from formwise_api.documents.models import DocumentResponse
@@ -99,6 +99,7 @@ class DocumentSettlementExtractor:
                     "source": settlement.source,
                     "deduction_count": len(deductions),
                     "gross_amount": settlement.gross_amount,
+                    "issues": settlement_data.get("issues", []),
                 },
             )
         )
@@ -109,115 +110,170 @@ class DocumentSettlementExtractor:
         """Extract normalized deduction data from OCR text for a caller to persist."""
         return self._extract_deductions(ocr_text)
 
-    def _parse_settlement_data(self, ocr_text: str) -> Optional[dict[str, Any]]:
-        """
-        Parse settlement structure from OCR text.
+    # --- parsing -----------------------------------------------------------------------------
 
-        Looks for common patterns in Razorpay/Stripe/PayPal statements.
-        """
-        if not ocr_text or len(ocr_text) < 50:
-            return None
+    # A money amount: Indian (1,23,456.78) or Western (123,456.78) grouping. It must not be glued to
+    # letters/hyphens (reference ids such as RZP-DEMO-001) and must not be a percentage ("2%").
+    _AMOUNT = re.compile(r"(?<![\w\-./])(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![\d%]|\s*%)")
+    _SUMMARY_LINE = re.compile(r"^\s*(?:total|sub\s*-?total|net|gross|settlement\s+amount|payout)\b", re.IGNORECASE)
+    # Whole-word labels, in priority order. One line yields at most one deduction, so
+    # "Chargeback dispute: 500" is counted once.
+    _DEDUCTION_LABELS: tuple[tuple[str, re.Pattern[str]], ...] = (
+        ("chargeback", re.compile(r"\b(?:chargebacks?|disputes?)\b", re.IGNORECASE)),
+        ("refund", re.compile(r"\brefunds?\b", re.IGNORECASE)),
+        ("fee", re.compile(r"\b(?:fees?|commission)\b", re.IGNORECASE)),
+        ("hold", re.compile(r"\b(?:holds?|reserves?)\b", re.IGNORECASE)),
+        ("other", re.compile(r"\b(?:adjustments?|penalt(?:y|ies))\b", re.IGNORECASE)),
+    )
+    _DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y", "%d-%b-%Y", "%d %b %Y", "%d %B %Y", "%b %d, %Y")
 
-        data: dict[str, Any] = {
-            "source": "other",
-            "settlement_date": date.today(),
-            "gross_amount": 0.0,
-            "net_amount": 0.0,
-            "currency": "INR",
-            "deductions": [],
-        }
+    @classmethod
+    def _amounts_in(cls, line: str) -> list[float]:
+        values: list[float] = []
+        for match in cls._AMOUNT.finditer(line):
+            try:
+                values.append(float(match.group(1).replace(",", "")))
+            except ValueError:
+                continue
+        return values
 
-        # Determine source from text
-        text_lower = ocr_text.lower()
-        if "razorpay" in text_lower:
-            data["source"] = "razorpay"
-        elif "stripe" in text_lower:
-            data["source"] = "stripe"
-        elif "paypal" in text_lower:
-            data["source"] = "paypal"
+    @classmethod
+    def _line_amount(cls, line: str) -> Optional[float]:
+        """The amount on a line is its right-most money value (the amount column)."""
+        values = cls._amounts_in(line)
+        return values[-1] if values else None
 
-        # Extract amounts - try multiple patterns
-        amount_patterns = [
-            r"gross\s*(?:volume|revenue|amount)?[:\s]*(?:INR|₹|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)",
-            r"gross[:\s]+(?:INR|₹|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)",
-            r"total\s+revenue\s*:\s*(?:INR|₹|Rs\.?|\$|USD|EUR)?\s*(\d+(?:,\d+)*(?:\.\d{2})?)",
-            r"total\s*amount[:\s]*(?:INR|₹|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)",
-        ]
-
-        for pattern in amount_patterns:
-            matches = re.findall(pattern, ocr_text, re.IGNORECASE)
-            if matches:
-                # Clean the number (remove commas, convert)
-                amount_str = matches[0].replace(",", "")
-                try:
-                    data["gross_amount"] = float(amount_str)
-                    break
-                except ValueError:
-                    continue
-
-        # Extract net amount
-        net_patterns = [
-            r"net\s*(?:amount|payout)[:\s]*(?:INR|₹|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)",
-            r"settlement\s*amount[:\s]*(?:INR|₹|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)",
-            r"total\s*payout[:\s]*(?:INR|₹|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)",
-            r"net[:\s]*(?:INR|₹|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)",
-        ]
-
-        for pattern in net_patterns:
-            matches = re.findall(pattern, ocr_text, re.IGNORECASE)
-            if matches:
-                amount_str = matches[0].replace(",", "")
-                try:
-                    data["net_amount"] = float(amount_str)
-                    break
-                except ValueError:
-                    continue
-
-        # Extract currency
-        if "USD" in ocr_text or "$" in ocr_text:
-            data["currency"] = "USD"
-        elif "EUR" in ocr_text or "€" in ocr_text:
-            data["currency"] = "EUR"
-
-        # Extract deductions
-        data["deductions"] = self._extract_deductions(ocr_text)
-
-        gross = data.get("gross_amount")
-        if isinstance(gross, (int, float)) and gross > 0:
-            return data
+    @classmethod
+    def _parse_date_text(cls, text: str) -> Optional[date]:
+        text = text.strip().rstrip(".,")
+        for pattern in cls._DATE_FORMATS:
+            try:
+                return datetime.strptime(text, pattern).date()
+            except ValueError:
+                continue
         return None
 
+    @staticmethod
+    def _currency_of(text: str) -> Optional[str]:
+        upper = text.upper()
+        for code in ("INR", "USD", "EUR", "GBP"):
+            if re.search(rf"\b{code}\b", upper):
+                return code
+        if "₹" in text or re.search(r"\bRS\.?(?=\s|\d)", upper):
+            return "INR"
+        if "$" in text:
+            return "USD"
+        if "€" in text:
+            return "EUR"
+        if "£" in text:
+            return "GBP"
+        return None
+
+    def _parse_settlement_data(self, ocr_text: str) -> Optional[dict[str, Any]]:
+        """Parse a settlement statement (Razorpay/Stripe/PayPal style) from document text.
+
+        Returns None when no gross amount can be found. Values that could not be found are
+        reported in ``issues`` rather than silently defaulted.
+        """
+        if not ocr_text or len(ocr_text) < 20:
+            return None
+
+        issues: list[str] = []
+        lines = [line.strip() for line in ocr_text.splitlines() if line.strip()]
+        text_lower = ocr_text.lower()
+
+        source = "other"
+        for name in ("razorpay", "stripe", "paypal"):
+            if re.search(rf"\b{name}\b", text_lower):
+                source = name
+                break
+
+        gross: Optional[float] = None
+        net: Optional[float] = None
+        statement_total: Optional[float] = None
+        currency: Optional[str] = None
+        settlement_date: Optional[date] = None
+        reference: Optional[str] = None
+        amount_lines: list[str] = []
+
+        for line in lines:
+            lower = line.lower()
+            if (match := re.match(r"currency\s*[:=-]\s*([A-Za-z]{3})\b", line, re.IGNORECASE)):
+                currency = match.group(1).upper()
+            if settlement_date is None and (
+                match := re.match(r"(?:settlement|payout|statement)?\s*date\s*[:=-]\s*(.+)$", line, re.IGNORECASE)
+            ):
+                settlement_date = self._parse_date_text(match.group(1))
+            if reference is None and (
+                match := re.match(r"(?:settlement|payout)\s*(?:id|ref(?:erence)?)\s*[:=#-]\s*(\S+)", line, re.IGNORECASE)
+            ):
+                reference = match.group(1)
+            amount = self._line_amount(line)
+            if amount is None:
+                continue
+            if gross is None and re.match(r"\s*(?:gross|total\s+(?:revenue|amount|collected))\b", lower):
+                gross, amount_lines = amount, amount_lines + [line]
+            elif net is None and re.match(
+                r"\s*(?:net|settlement\s+amount|total\s+payout|payout\s+amount)\b", lower
+            ):
+                net, amount_lines = amount, amount_lines + [line]
+            elif statement_total is None and re.match(r"\s*total\s+deductions?\b", lower):
+                statement_total = amount
+
+        if currency is None:
+            # Look at the amount lines themselves, not at any stray symbol elsewhere in the text.
+            for line in amount_lines:
+                currency = self._currency_of(line)
+                if currency:
+                    break
+        if currency is None:
+            currency = "INR"
+            issues.append("CURRENCY_ASSUMED_INR")
+        if settlement_date is None:
+            settlement_date = date.today()
+            issues.append("SETTLEMENT_DATE_NOT_FOUND")
+        if gross is None or gross <= 0:
+            return None
+        if net is None:
+            net = 0.0
+            issues.append("NET_AMOUNT_NOT_FOUND")
+
+        deductions = self._extract_deductions(ocr_text)
+        if statement_total is not None and abs(sum(d["amount"] for d in deductions) - statement_total) > 0.01:
+            issues.append("DEDUCTIONS_TOTAL_MISMATCH")
+
+        return {
+            "source": source,
+            "settlement_date": settlement_date,
+            "gross_amount": gross,
+            "net_amount": net,
+            "currency": currency,
+            "reference_id": reference,
+            "deductions": deductions,
+            "issues": issues,
+        }
+
     def _extract_deductions(self, ocr_text: str) -> list[dict[str, Any]]:
-        """Extract individual deductions from OCR text."""
+        """Extract deductions line by line (one deduction per line, summary rows excluded)."""
         deductions: list[dict[str, Any]] = []
-
-        # Patterns for common deduction types
-        deduction_patterns = [
-            (r"chargeback(?:\s*\([^)]*\))?[:\s]*(?:₹|INR|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)", "chargeback"),
-            (r"(?:refund|refunds)(?:\s*\([^)]*\))?[:\s]*(?:₹|INR|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)", "refund"),
-            (r"(?:fee|fees)[s]?(?:\s*\([^)]*\))?[:\s]*(?:₹|INR|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)", "fee"),
-            (r"hold(?:\s*\([^)]*\))?[:\s]*(?:₹|INR|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)", "hold"),
-            (r"reserve(?:\s*\([^)]*\))?[:\s]*(?:₹|INR|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)", "hold"),
-            (r"dispute(?:\s*\([^)]*\))?[:\s]*(?:₹|INR|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)", "chargeback"),
-            (r"adjustment(?:\s*\([^)]*\))?[:\s]*(?:₹|INR|Rs\.?|\$|USD|EUR)?[\s]*(\d+(?:,\d+)*(?:\.\d{2})?)", "other"),
-        ]
-
-        for pattern, dtype in deduction_patterns:
-            matches = re.finditer(pattern, ocr_text, re.IGNORECASE)
-            for match in matches:
-                amount_str = match.group(1).replace(",", "")
-                try:
-                    amount = float(amount_str)
-                    if amount > 0:
-                        deductions.append({
+        for line in ocr_text.splitlines():
+            line = line.strip()
+            if not line or self._SUMMARY_LINE.match(line):
+                continue
+            amount = self._line_amount(line)
+            if amount is None or amount <= 0:
+                continue
+            for dtype, label in self._DEDUCTION_LABELS:
+                if label.search(line):
+                    deductions.append(
+                        {
                             "type": dtype,
-                            "description": f"{dtype.capitalize()} deduction",
+                            "description": line[:120],
                             "amount": amount,
                             "reference_id": None,
                             "reference_date": None,
-                            "confidence": 0.80,  # Pattern-matched confidence
-                        })
-                except ValueError:
-                    continue
-
+                            "confidence": 0.80,  # pattern-matched, not model-scored
+                        }
+                    )
+                    break
         return deductions

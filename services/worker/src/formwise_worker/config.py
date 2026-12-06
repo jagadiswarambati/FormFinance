@@ -43,7 +43,7 @@ class WorkerSettings(BaseSettings):
     render_output_storage_path: str = "storage/renders"
     render_timeout_seconds: float = Field(default=60.0, ge=1, le=300)
     render_coordinate_confidence_threshold: float = Field(default=0.85, ge=0, le=1)
-    ocr_provider: str = "paddleocr"
+    ocr_provider: str = "auto"
     ocr_worker_poll_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
     worker_max_concurrency: int = Field(default=3, ge=1, le=16)
     worker_max_attempts: int = Field(default=3, ge=1, le=10)

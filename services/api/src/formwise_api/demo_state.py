@@ -81,7 +81,7 @@ def get_demo_finance_audit_event_repository() -> InMemoryFinanceAuditEventReposi
 
 
 @lru_cache(maxsize=None)
-def get_demo_ocr_job_repository(local_storage_path: str, ocr_result_storage_path: str) -> InMemoryOcrJobRepository:
+def get_demo_ocr_job_repository(local_storage_path: str, ocr_result_storage_path: str, quarantine_storage_path: str = "storage/quarantine") -> InMemoryOcrJobRepository:
     """Single OCR job repository for the process lifetime.
 
     Bound to the same shared `get_demo_document_repository()` instance so
@@ -96,4 +96,5 @@ def get_demo_ocr_job_repository(local_storage_path: str, ocr_result_storage_path
         document_repo=get_demo_document_repository(),
         local_storage_path=local_storage_path,
         ocr_result_storage_path=ocr_result_storage_path,
+        quarantine_storage_path=quarantine_storage_path,
     )

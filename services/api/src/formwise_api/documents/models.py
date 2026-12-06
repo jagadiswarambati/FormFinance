@@ -39,6 +39,7 @@ class DocumentResponse(BaseModel):
     ocr_completed_at: datetime | None = Field(default=None, alias="ocrCompletedAt")
     ocr_provider: str | None = Field(default=None, alias="ocrProvider")
     ocr_confidence: float | None = Field(default=None, alias="ocrConfidence")
+    ocr_error_code: str | None = Field(default=None, alias="ocrErrorCode")
     text_length: int | None = Field(default=None, alias="textLength")
     ocr_text_storage_key: str | None = Field(default=None, alias="ocrTextStorageKey")
     ocr_layout_storage_key: str | None = Field(default=None, alias="ocrLayoutStorageKey")
@@ -58,5 +59,6 @@ class OcrStatusResponse(BaseModel):
     provider: str | None
     confidence: float | None
     text_length: int | None = Field(alias="textLength")
+    error_code: str | None = Field(default=None, alias="errorCode")
 
     model_config = ConfigDict(populate_by_name=True)

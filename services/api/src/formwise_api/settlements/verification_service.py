@@ -9,7 +9,7 @@ from formwise_api.settlements.repository import (
 from formwise_api.settlements.deterministic_verifier import DeterministicVerifier
 from formwise_api.settlements.evidence_matcher import EvidenceMatcher, SettlementEvidenceStore
 from formwise_api.settlements.finance_agent import SettlementFinanceAgent
-from formwise_api.verification.models import SettlementDecision
+from formwise_api.verification.models import SettlementDecision, VerificationResult
 from formwise_api.verification.repository import (
     VerificationResultRepository,
     SettlementDecisionRepository,
@@ -18,6 +18,24 @@ from formwise_api.evidence.repository import EvidenceLinkRepository
 from formwise_api.audit.finance_audit_events import FinanceAuditEvent
 from formwise_api.audit.repository import FinanceAuditEventRepository
 from formwise_api.ai_provider.interfaces import AIProvider
+
+
+# Deduction types that must be backed by matching evidence before they can be auto-approved
+# ('other' = unexplained adjustments).
+EVIDENCE_REQUIRED_TYPES = frozenset({"chargeback", "hold", "other"})
+
+
+def _run_coroutine(coro):
+    """Run a coroutine from sync code whether or not an event loop is already running."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 class SettlementVerificationService:
@@ -121,6 +139,15 @@ class SettlementVerificationService:
                     result = evidence_result
                 elif result.status != "verified":
                     result = evidence_result
+                elif deduction.type in EVIDENCE_REQUIRED_TYPES:
+                    # Arithmetic alone cannot approve a chargeback/hold: evidence must match.
+                    result = VerificationResult(
+                        deduction_id=deduction.id,
+                        settlement_id=deduction.settlement_id,
+                        status="unverifiable",
+                        reason=f"No matching evidence found for {deduction.type} of {deduction.amount}",
+                        deterministic_checks=result.deterministic_checks,
+                    )
 
             # Step 3: If still ambiguous/disputed and agent available, run AI investigation
             if result.status in ("unverifiable", "disputed") and self._agent:
@@ -131,11 +158,12 @@ class SettlementVerificationService:
                         "deterministic_checks": result.deterministic_checks or {},
                     }
                     
-                    import asyncio
-                    agent_result = asyncio.run(
+                    agent_result = _run_coroutine(
                         self._agent.investigate_deduction(deduction, settlement, verification_context)
                     )
-                    result = agent_result
+                    # An unavailable agent must not erase a deterministic "disputed" finding.
+                    if not (agent_result.status == "unverifiable" and result.status == "disputed"):
+                        result = agent_result
                 except Exception as e:
                     self._audit_repo.create(
                         FinanceAuditEvent(
@@ -164,7 +192,11 @@ class SettlementVerificationService:
         total = len(deductions)
         verification_rate = verified_count / total if total > 0 else 0.0
         
-        if verified_count == total:
+        if total == 0:
+            final_decision = "flag"
+            confidence = 0.3
+            reason = "No deductions were extracted from the settlement, so nothing could be verified"
+        elif verified_count == total:
             # All verified - approve
             final_decision = "approve"
             confidence = 0.95

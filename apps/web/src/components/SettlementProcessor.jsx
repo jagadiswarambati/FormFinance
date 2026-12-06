@@ -45,16 +45,30 @@ async function uploadDocument(file, idToken) {
   return intent.documentId;
 }
 
+const OCR_FAILURE_MESSAGES = {
+  PADDLEOCR_NOT_INSTALLED:
+    'This document is a scan and needs OCR, but PaddleOCR is not installed. Run: uv pip install paddlepaddle paddleocr (digital PDFs work without it).',
+  NO_TEXT_LAYER: 'This PDF has no readable text. Install PaddleOCR to read scanned documents.',
+  PDF_ENCRYPTED_OR_EMPTY: 'This PDF is password-protected or empty. Upload an unlocked copy.',
+  PDF_UNREADABLE: 'This PDF is damaged or not a valid PDF. Try exporting it again.',
+  OCR_TIMEOUT: 'Reading the document took too long and was stopped. Try a smaller file.',
+  UPLOADED_FILE_MISSING: 'The uploaded file could not be found on the server. Please upload it again.',
+};
+
+function describeOcrFailure(errorCode) {
+  return OCR_FAILURE_MESSAGES[errorCode] ?? `OCR failed${errorCode ? ` (${errorCode})` : ''}.`;
+}
+
 async function waitForOcr(documentId, idToken, setOcrStatus) {
   await startOcr(documentId, idToken);
-  let currentStatus = 'processing';
-  for (let attempt = 0; attempt < 60 && currentStatus !== 'completed'; attempt += 1) {
-    setOcrStatus(currentStatus);
-    if (currentStatus === 'failed') throw new Error('PaddleOCR processing failed.');
-    await wait(5000);
-    currentStatus = (await getOcrStatus(documentId, idToken)).ocrStatus;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const result = await getOcrStatus(documentId, idToken);
+    setOcrStatus(result.status);
+    if (result.status === 'completed') return;
+    if (result.status === 'failed') throw new Error(describeOcrFailure(result.errorCode));
+    await wait(attempt < 3 ? 1000 : 3000);
   }
-  if (currentStatus !== 'completed') throw new Error('OCR is still processing. Please try again shortly.');
+  throw new Error('OCR is still processing. Please try again shortly.');
 }
 
 export default function SettlementProcessor() {

@@ -29,15 +29,15 @@ def get_ocr_job_repository(
     unchanged.
     """
     if settings.demo_auth_enabled:
-        return get_demo_ocr_job_repository(settings.local_storage_path, settings.ocr_result_storage_path)
+        return get_demo_ocr_job_repository(settings.local_storage_path, settings.ocr_result_storage_path, settings.quarantine_storage_path)
     try:
         return FirestoreOcrJobRepository(get_firestore_client())
     except Exception:
-        return get_demo_ocr_job_repository(settings.local_storage_path, settings.ocr_result_storage_path)
+        return get_demo_ocr_job_repository(settings.local_storage_path, settings.ocr_result_storage_path, settings.quarantine_storage_path)
 
 
 @router.post("/{document_id}/ocr", response_model=DocumentResponse, response_model_by_alias=True, status_code=status.HTTP_202_ACCEPTED)
-async def start_ocr(document_id: str, identity: AuthenticatedIdentity = Depends(get_authenticated_identity), repository: DocumentRepository = Depends(get_document_repository), jobs: OcrJobRepository = Depends(get_ocr_job_repository), settings: Settings = Depends(get_settings)) -> DocumentResponse:
+def start_ocr(document_id: str, identity: AuthenticatedIdentity = Depends(get_authenticated_identity), repository: DocumentRepository = Depends(get_document_repository), jobs: OcrJobRepository = Depends(get_ocr_job_repository), settings: Settings = Depends(get_settings)) -> DocumentResponse:
     document = repository.start_ocr(document_id, identity.uid, settings.ocr_provider)
     if document is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Document is not available for OCR processing.")
@@ -46,8 +46,8 @@ async def start_ocr(document_id: str, identity: AuthenticatedIdentity = Depends(
 
 
 @router.get("/{document_id}/ocr", response_model=OcrStatusResponse, response_model_by_alias=True)
-async def get_ocr_status(document_id: str, identity: AuthenticatedIdentity = Depends(get_authenticated_identity), repository: DocumentRepository = Depends(get_document_repository)) -> OcrStatusResponse:
+def get_ocr_status(document_id: str, identity: AuthenticatedIdentity = Depends(get_authenticated_identity), repository: DocumentRepository = Depends(get_document_repository)) -> OcrStatusResponse:
     document = repository.get_for_owner(document_id, identity.uid)
     if document is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document was not found.")
-    return OcrStatusResponse(status=document.ocr_status, provider=document.ocr_provider, confidence=document.ocr_confidence, text_length=document.text_length)
+    return OcrStatusResponse(status=document.ocr_status, provider=document.ocr_provider, confidence=document.ocr_confidence, text_length=document.text_length, error_code=document.ocr_error_code)

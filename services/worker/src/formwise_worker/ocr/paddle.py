@@ -1,4 +1,6 @@
+import os
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from formwise_worker.ocr.providers import OcrLayoutToken, OcrResult
@@ -8,10 +10,28 @@ class PaddleOCRProvider:
     name = "paddleocr"
     enabled = True
 
-    def extract(self, document_path: Path) -> OcrResult:
-        from paddleocr import PPStructureV3
+    def __init__(self) -> None:
+        self._pipeline: Any | None = None
+        self._lock = Lock()
 
-        pipeline = PPStructureV3()
+    def _get_pipeline(self) -> Any:
+        """Build the heavy PaddleOCR pipeline once per process and reuse it."""
+        with self._lock:
+            if self._pipeline is None:
+                # Plain detection+recognition pipeline. (PPStructureV3 needs extra "doc-parser"
+                # dependencies that are not installed by default and is far heavier than needed.)
+                from paddleocr import PaddleOCR
+
+                self._pipeline = PaddleOCR(
+                    lang=os.environ.get("OCR_LANG", "en"),
+                    use_doc_orientation_classify=False,
+                    use_doc_unwarping=False,
+                    use_textline_orientation=False,
+                )
+            return self._pipeline
+
+    def extract(self, document_path: Path) -> OcrResult:
+        pipeline = self._get_pipeline()
         text_parts: list[str] = []
         scores: list[float] = []
         tokens: list[OcrLayoutToken] = []

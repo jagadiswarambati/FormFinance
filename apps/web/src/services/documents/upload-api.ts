@@ -14,6 +14,7 @@ export interface DocumentRecord {
   ocrProvider: string | null;
   ocrConfidence: number | null;
   textLength: number | null;
+  ocrErrorCode?: string | null;
   privacyStatus:
   | 'not_started'
   | 'awaiting_consent'
@@ -149,16 +150,22 @@ export async function startOcr(documentId: string, idToken: string): Promise<Doc
   return response.json() as Promise<DocumentRecord>;
 }
 
-export async function getOcrStatus(
-  documentId: string,
-  idToken: string,
-): Promise<Pick<DocumentRecord, 'ocrStatus' | 'ocrProvider' | 'ocrConfidence' | 'textLength'>> {
+/** Shape returned by GET /documents/{id}/ocr (note: `status`, not `ocrStatus`). */
+export interface OcrStatusRecord {
+  status: DocumentRecord['ocrStatus'];
+  provider: string | null;
+  confidence: number | null;
+  textLength: number | null;
+  errorCode: string | null;
+}
+
+export async function getOcrStatus(documentId: string, idToken: string): Promise<OcrStatusRecord> {
   const response = await fetch(`${env.NEXT_PUBLIC_API_BASE_URL}/documents/${documentId}/ocr`, {
     headers: headers(idToken),
     cache: 'no-store',
   });
   await ensureResponse(response);
-  return response.json() as Promise<Pick<DocumentRecord, 'ocrStatus' | 'ocrProvider' | 'ocrConfidence' | 'textLength'>>;
+  return response.json() as Promise<OcrStatusRecord>;
 }
 
 export async function scanPrivacy(documentId: string, idToken: string): Promise<PrivacyReport> {

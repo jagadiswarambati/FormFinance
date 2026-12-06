@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     quarantine_storage_path: str = "storage/quarantine"
     upload_signing_secret: str | None = None
     upload_intent_ttl_seconds: int = Field(default=900, ge=60, le=3600)
-    ocr_provider: str = "paddleocr"
+    ocr_provider: str = "auto"
     ocr_result_storage_path: str = "storage/ocr"
     privacy_result_storage_path: str = "storage/privacy"
     privacy_policy_version: str = "v1"

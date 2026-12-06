@@ -15,6 +15,7 @@ class SettlementDeductionRepository(Protocol):
     def create(self, deduction: SettlementDeduction) -> str: ...
     def get(self, deduction_id: str) -> SettlementDeduction | None: ...
     def list_for_settlement(self, settlement_id: str) -> list[SettlementDeduction]: ...
+    def delete_for_settlement(self, settlement_id: str) -> int: ...
 
 
 class FirestoreSettlementRepository:
@@ -75,6 +76,14 @@ class FirestoreSettlementDeductionRepository:
             .stream()
         ]
 
+    def delete_for_settlement(self, settlement_id: str) -> int:
+        snapshots = list(
+            self._client.collection("settlementDeductions").where("settlementId", "==", settlement_id).stream()
+        )
+        for snapshot in snapshots:
+            snapshot.reference.delete()
+        return len(snapshots)
+
 
 class InMemorySettlementRepository:
     def __init__(self) -> None:
@@ -114,3 +123,9 @@ class InMemorySettlementDeductionRepository:
 
     def list_for_settlement(self, settlement_id: str) -> list[SettlementDeduction]:
         return [d for d in self._deductions.values() if d.settlement_id == settlement_id]
+
+    def delete_for_settlement(self, settlement_id: str) -> int:
+        stale = [key for key, d in self._deductions.items() if d.settlement_id == settlement_id]
+        for key in stale:
+            del self._deductions[key]
+        return len(stale)

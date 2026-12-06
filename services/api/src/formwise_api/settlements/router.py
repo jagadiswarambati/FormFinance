@@ -208,7 +208,7 @@ def get_batch_processor(settings=Depends(get_settings)) -> BatchSettlementProces
         ai_provider = None
     
     doc_repo = get_document_repository(settings)
-    evidence_store = SettlementEvidenceStore(document_repo=doc_repo)
+    evidence_store = SettlementEvidenceStore(document_repo=doc_repo, discover_documents=False)
     
     settlement_service = SettlementService(s_repo, d_repo)
     verification_service = SettlementVerificationService(
@@ -237,7 +237,7 @@ def get_batch_processor(settings=Depends(get_settings)) -> BatchSettlementProces
     response_model_by_alias=True,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_settlement(
+def create_settlement(
     req: SettlementCreateRequest,
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
     service: SettlementService = Depends(get_settlement_service),
@@ -263,7 +263,7 @@ async def create_settlement(
     response_model=SettlementResponse,
     response_model_by_alias=True,
 )
-async def get_settlement(
+def get_settlement(
     settlement_id: str,
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
     service: SettlementService = Depends(get_settlement_service),
@@ -282,7 +282,7 @@ async def get_settlement(
     response_model=list[SettlementResponse],
     response_model_by_alias=True,
 )
-async def list_settlements(
+def list_settlements(
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
     service: SettlementService = Depends(get_settlement_service),
 ) -> list[SettlementResponse]:
@@ -297,7 +297,7 @@ async def list_settlements(
     response_model_by_alias=True,
     status_code=status.HTTP_200_OK,
 )
-async def extract_settlement_deductions(
+def extract_settlement_deductions(
     settlement_id: str,
     req: ExtractRequest,
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
@@ -334,7 +334,7 @@ async def extract_settlement_deductions(
     response_model_by_alias=True,
     status_code=status.HTTP_200_OK,
 )
-async def verify_settlement(
+def verify_settlement(
     settlement_id: str,
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
     settlement_service: SettlementService = Depends(get_settlement_service),
@@ -368,7 +368,7 @@ async def verify_settlement(
     response_model_by_alias=True,
     status_code=status.HTTP_200_OK,
 )
-async def process_batch(
+def process_batch(
     req: BatchProcessRequest,
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
     batch_processor: BatchSettlementProcessor = Depends(get_batch_processor),
@@ -398,7 +398,7 @@ async def process_batch(
     response_model_by_alias=True,
     status_code=status.HTTP_200_OK,
 )
-async def run_demo_batch(
+def run_demo_batch(
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
     batch_processor: BatchSettlementProcessor = Depends(get_batch_processor),
 ) -> BatchMetricsResponse:
@@ -488,7 +488,7 @@ def get_processing_pipeline(
     response_model_by_alias=True,
     status_code=status.HTTP_200_OK,
 )
-async def process_settlement_document(
+def process_settlement_document(
     payload: ProcessSettlementDocumentRequest,
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
     pipeline: SettlementProcessingPipeline = Depends(get_processing_pipeline),
@@ -542,7 +542,7 @@ class SettlementDetailsResponse(BaseModel):
     response_model=SettlementDetailsResponse,
     response_model_by_alias=True,
 )
-async def get_settlement_details(
+def get_settlement_details(
     settlement_id: str,
     identity: AuthenticatedIdentity = Depends(get_authenticated_identity),
     pipeline: SettlementProcessingPipeline = Depends(get_processing_pipeline),
